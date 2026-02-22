@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FRED: Pyramid Escape</title>
+  <style>
+    :root{--bg:#050505;--fg:#f3f3f3;--cy:#00d8ff;--mg:#ff38d1;--yl:#ffe347;--gn:#4dff88;--rd:#ff5757}
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:radial-gradient(circle at 50% 10%,#1a1a1a,#080808 55%,#040404);font-family:Trebuchet MS,Segoe UI,Verdana,sans-serif;color:var(--fg)}
+    body{display:block;overflow:hidden}
+    .wrap{position:fixed;inset:0;display:block}
+    .title{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:10;font:900 28px/1 Trebuchet MS,sans-serif;color:var(--yl);letter-spacing:2px;text-shadow:0 2px 0 #000,0 0 16px #ffd84a66}
+    .frame{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,calc(100vh * 16 / 9));height:min(100vh,calc(100vw * 9 / 16));border:none;box-shadow:0 0 24px #000a;background:#000}
+    canvas{display:block;width:min(96vw,1280px);height:auto;image-rendering:pixelated}
+    .hud{position:absolute;left:0;right:0;top:0;background:#0b0b0bd8;border-bottom:1px solid #2a2a2a;padding:7px 10px;font:800 14px/1 Verdana,sans-serif;display:flex;gap:14px;flex-wrap:wrap}
+    .hud span:nth-child(1){color:var(--cy)} .hud span:nth-child(2){color:var(--mg)} .hud span:nth-child(3){color:var(--yl)}
+    .ov{position:absolute;inset:0;display:grid;place-items:center;background:#000c;padding:20px;text-align:center}
+    .card{max-width:620px;background:#0f0f0fe6;border:2px solid #3a3a3a;padding:18px}
+    .card h2{margin:0 0 10px;font:900 30px/1 Trebuchet MS,sans-serif;color:var(--yl);letter-spacing:2px}
+    .card p{margin:7px 0;line-height:1.35}
+    .btn{margin-top:10px;background:linear-gradient(180deg,#ffe347,#d8b800);border:none;color:#111;font:800 15px Trebuchet MS,sans-serif;padding:10px 14px;cursor:pointer}
+    .hidden{display:none}
+    .hint{position:fixed;bottom:8px;left:50%;transform:translateX(-50%);z-index:10;font-size:12px;color:#d7d7d7;background:#0008;padding:4px 8px;border-radius:8px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">FRED: PYRAMID ESCAPE</div>
+  <div class="frame">
+    <canvas id="game" width="1920" height="1080"></canvas>
+    <div class="hud" id="hud"></div>
+    <div class="ov" id="startOv"><div class="card"><h2>FRED</h2><p>Wersja inspirowana klimatem ZX: ostra paleta, prosty pixel-art, komnaty piramidy, drabiny i pułapki.</p><p><b>Sterowanie:</b> strzałki/WASD, skok: Z/Spacja, strzał: X/Ctrl</p><button class="btn" id="startBtn">START</button></div></div>
+    <div class="ov hidden" id="endOv"><div class="card"><h2 id="endTitle">GAME OVER</h2><p id="endText"></p><button class="btn" id="retryBtn">ZAGRAJ PONOWNIE</button></div></div>
+  </div>
+  <div class="hint">Port 8084 • jeśli chcesz, dopracuję ruch 1:1 pod film referencyjny</div>
+</div>
+<script>
+(() => {
+  const c=document.getElementById('game'),x=c.getContext('2d');
+  const hud=document.getElementById('hud'),startOv=document.getElementById('startOv'),endOv=document.getElementById('endOv');
+  const endTitle=document.getElementById('endTitle'),endText=document.getElementById('endText');
+  const W=1920,H=1080,G=0.55; const keys={}; let running=false;
+  let audioCtx = null;
+  let audioUnlocked = false;
+  const BASE_W=960, BASE_H=576;
+  const SX=W/BASE_W, SY=H/BASE_H, SS=Math.min(SX,SY);
+  const X=n=>Math.round(n*SX), Y=n=>Math.round(n*SY), U=n=>Math.round(n*SS);
+
+  const S={score:0,best:Number(localStorage.getItem('fred_best')||0),lives:3,level:1,roomX:0,roomY:2,rooms:[],p:null,inv:0,t:0,bullets:[],shotCd:0};
+
+
+  function ensureAudio(){
+    if(!audioCtx){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return null;
+      audioCtx = new AC();
+    }
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    audioUnlocked = true;
+    return audioCtx;
+  }
+
+  function fxTone(freq=440, dur=0.08, type='square', vol=0.04, slideTo=null){
+    const ctx=ensureAudio(); if(!ctx) return;
+    const t=ctx.currentTime;
+    const osc=ctx.createOscillator();
+    const gain=ctx.createGain();
+    osc.type=type;
+    osc.frequency.setValueAtTime(freq,t);
+    if(slideTo) osc.frequency.linearRampToValueAtTime(slideTo,t+dur);
+    gain.gain.setValueAtTime(0.0001,t);
+    gain.gain.exponentialRampToValueAtTime(vol,t+0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t); osc.stop(t+dur+0.02);
+  }
+
+  function fxJump(){ fxTone(620,0.09,'triangle',0.045,900); }
+  function fxShoot(){ fxTone(880,0.045,'square',0.03,420); }
+  function fxHit(){ fxTone(220,0.16,'sawtooth',0.05,90); }
+  function fxGem(){ fxTone(740,0.06,'triangle',0.035,980); setTimeout(()=>fxTone(980,0.05,'triangle',0.03,1240),40); }
+
+  const walkFrames = { raw: [], tinted: [], ready: false };
+  const climbFrames = { raw: [], tinted: [], ready: false };
+  const enemyFrames = { raw: [], processed: [], ready: false };
+  const tileFrames = { raw: [], processed: [], ready: false, w:64, h:64 };
+  const gemFrames = { raw: [], processed: [], ready: false, w:32, h:32 };
+  const walkUrls = ['walk1.jpg','walk2.jpg'];
+  const climbUrls = ['climb1.jpg','climb2.jpg'];
+  const enemyUrls = ['enemy1.jpg','enemy2.jpg'];
+  const tileUrls = ['tile1.jpg','tile2.jpg'];
+
+
+
+  function prepAndCropTileFrame(img){
+    const c2=document.createElement('canvas');
+    c2.width=img.width; c2.height=img.height;
+    const g2=c2.getContext('2d');
+    g2.drawImage(img,0,0);
+    const id=g2.getImageData(0,0,c2.width,c2.height);
+    const d=id.data;
+
+    // chroma-key light background and find non-empty bounds
+    let minX=c2.width, minY=c2.height, maxX=-1, maxY=-1;
+    for(let y=0;y<c2.height;y++){
+      for(let x=0;x<c2.width;x++){
+        const i=(y*c2.width+x)*4;
+        const r=d[i], g=d[i+1], b=d[i+2];
+        const isBg = (r>175 && g>175 && b>175);
+        if(isBg){
+          d[i+3]=0;
+        } else {
+          d[i+3]=255;
+          if(x<minX) minX=x;
+          if(y<minY) minY=y;
+          if(x>maxX) maxX=x;
+          if(y>maxY) maxY=y;
+        }
+      }
+    }
+    g2.putImageData(id,0,0);
+
+    if(maxX<minX || maxY<minY){
+      return c2; // fallback, shouldn't happen
+    }
+
+    const w=maxX-minX+1, h=maxY-minY+1;
+    const out=document.createElement('canvas');
+    out.width=w; out.height=h;
+    const go=out.getContext('2d');
+    go.drawImage(c2,minX,minY,w,h,0,0,w,h);
+    return out;
+  }
+
+
+  function prepGemFrame(img){
+    const c2=document.createElement('canvas');
+    c2.width=img.width; c2.height=img.height;
+    const g2=c2.getContext('2d');
+    g2.drawImage(img,0,0);
+    const id=g2.getImageData(0,0,c2.width,c2.height);
+    const d=id.data;
+    let minX=c2.width,minY=c2.height,maxX=-1,maxY=-1;
+    for(let y=0;y<c2.height;y++){
+      for(let x=0;x<c2.width;x++){
+        const i=(y*c2.width+x)*4;
+        const r=d[i], g=d[i+1], b=d[i+2];
+        const isBg=(r>175 && g>175 && b>175);
+        if(isBg){ d[i+3]=0; }
+        else { d[i+3]=255; if(x<minX)minX=x; if(y<minY)minY=y; if(x>maxX)maxX=x; if(y>maxY)maxY=y; }
+      }
+    }
+    g2.putImageData(id,0,0);
+    if(maxX<minX || maxY<minY) return c2;
+    const w=maxX-minX+1,h=maxY-minY+1;
+    const out=document.createElement('canvas'); out.width=w; out.height=h;
+    out.getContext('2d').drawImage(c2,minX,minY,w,h,0,0,w,h);
+    return out;
+  }
+
+  function prepEnemyFrame(img){
+    const c2=document.createElement('canvas');
+    c2.width=img.width; c2.height=img.height;
+    const g2=c2.getContext('2d');
+    g2.drawImage(img,0,0);
+    const id=g2.getImageData(0,0,c2.width,c2.height);
+    const d=id.data;
+    for(let i=0;i<d.length;i+=4){
+      const r=d[i], g=d[i+1], b=d[i+2];
+      const isBg=(r>175 && g>175 && b>175);
+      if(isBg){ d[i+3]=0; }
+      else { d[i+3]=255; }
+    }
+    g2.putImageData(id,0,0);
+    return c2;
+  }
+
+  function tintWalkFrame(img){
+    const c2=document.createElement('canvas');
+    c2.width=img.width; c2.height=img.height;
+    const g2=c2.getContext('2d');
+    g2.drawImage(img,0,0);
+    const id=g2.getImageData(0,0,c2.width,c2.height);
+    const d=id.data;
+    for(let i=0;i<d.length;i+=4){
+      const r=d[i], g=d[i+1], b=d[i+2];
+      const isDark=(r<60 && g<60 && b<60);
+      if(isDark){ d[i]=255; d[i+1]=227; d[i+2]=71; d[i+3]=255; }
+      else { d[i+3]=0; }
+    }
+    g2.putImageData(id,0,0);
+    return c2;
+  }
+
+  walkUrls.forEach((u,idx)=>{
+    const im=new Image();
+    im.onload=()=>{
+      walkFrames.raw[idx]=im;
+      walkFrames.tinted[idx]=tintWalkFrame(im);
+      if(walkFrames.tinted[0] && walkFrames.tinted[1]) walkFrames.ready=true;
+    };
+    im.src=u;
+  });
+
+  climbUrls.forEach((u,idx)=>{
+    const im=new Image();
+    im.onload=()=>{
+      climbFrames.raw[idx]=im;
+      climbFrames.tinted[idx]=tintWalkFrame(im);
+      if(climbFrames.tinted[0] && climbFrames.tinted[1]) climbFrames.ready=true;
+    };
+    im.src=u;
+  });
+
+
+  enemyUrls.forEach((u,idx)=>{
+    const im=new Image();
+    im.onload=()=>{
+      enemyFrames.raw[idx]=im;
+      enemyFrames.processed[idx]=prepEnemyFrame(im);
+      if(enemyFrames.processed[0] && enemyFrames.processed[1]) enemyFrames.ready=true;
+    };
+    im.src=u;
+  });
+
+
+  tileUrls.forEach((u,idx)=>{
+    const im=new Image();
+    im.onload=()=>{
+      tileFrames.raw[idx]=im;
+      tileFrames.processed[idx]=prepAndCropTileFrame(im);
+      if(tileFrames.processed[0] && tileFrames.processed[1]){
+        tileFrames.ready=true;
+        tileFrames.w = tileFrames.processed[0].width;
+        tileFrames.h = tileFrames.processed[0].height;
+      }
+    };
+    im.src=u;
+  });
+
+
+  ['gem.jpg','gem-green.jpg'].forEach((u,idx)=>{
+    const im=new Image();
+    im.onload=()=>{
+      gemFrames.raw[idx]=im;
+      gemFrames.processed[idx]=prepGemFrame(im);
+      if(gemFrames.processed[0] && gemFrames.processed[1]) gemFrames.ready=true;
+      gemFrames.w=gemFrames.processed[idx].width;
+      gemFrames.h=gemFrames.processed[idx].height;
+    };
+    im.src=u;
+  });
+
+
+
+  function room(){return S.rooms[S.roomY][S.roomX]}
+  function hit(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+
+  function makeRoom(seed){
+    const plats=[{x:0,y:Y(540),w:W,h:Y(36)}],lads=[],en=[],tr=[];
+    for(let i=0;i<4;i++){
+      const py=Y(500-i*125+((seed+i)%2?10:0)), pw=X(280+((seed*(i+3))%210)), px=X(24)+((seed*37+i*101)%(Math.max(40,W-pw-X(48))));
+      plats.push({x:px,y:py,w:pw,h:Y(14)});
+      if(i>0){const a=plats[i],b=plats[i+1]; lads.push({x:Math.floor((a.x+a.w/2+b.x+b.w/2)/2),y:b.y,h:a.y-b.y});}
+    }
+    for(let i=0;i<2;i++){const p=plats[1+i]; tr.push({x:p.x+X(36)+((seed+i*11)%Math.max(10,p.w-X(72))),y:p.y-Y(10),w:X(24),h:Y(10)});}
+    for(let i=0;i<2;i++){const p=plats[2+i]||plats[1]; const min=p.x+X(8),max=p.x+p.w-X(24); en.push({x:min+i*X(24),y:p.y-Y(44),w:X(22),h:Y(22),vx:(i?1.1:-1.1),min,max});}
+    const kp=plats[1+(seed%4)], cp=plats[1+((seed+2)%4)];
+    const key={x:kp.x+X(20)+((seed*7)%Math.max(10,kp.w-X(50))),y:kp.y-Y(16),w:X(12),h:Y(12),taken:false};
+    const coin={x:cp.x+X(20)+((seed*13)%Math.max(10,cp.w-X(50))),y:cp.y-Y(12),w:X(8),h:Y(8),taken:false};
+    return {plats,lads,en,tr,key,coin,doorOpen:false};
+  }
+
+  function buildLevel(){
+    S.rooms=[]; for(let y=0;y<3;y++){const row=[]; for(let x=0;x<3;x++) row.push(makeRoom(S.level*41+x*17+y*29)); S.rooms.push(row);} 
+    S.roomX=0;S.roomY=2;S.p={x:X(26),y:Y(484),w:X(28),h:Y(36),vx:0,vy:0,g:false,lad:false,face:1}; S.bullets=[]; S.shotCd=0;
+  }
+
+  function reset(full=true){if(full){S.score=0;S.lives=3;S.level=1;} S.inv=0; buildLevel();}
+  function damage(){if(S.inv>0) return; S.inv=70; S.lives--; fxHit(); if(S.lives<=0){running=false; S.best=Math.max(S.best,S.score); localStorage.setItem('fred_best',String(S.best)); endTitle.textContent='GAME OVER'; endText.textContent=`Wynik: ${S.score} • Poziom: ${S.level}`; endOv.classList.remove('hidden');} else {S.p.x=X(26);S.p.y=Y(484);S.p.vx=0;S.p.vy=0; S.bullets=[];}}
+  function nextLevel(){S.level++;S.score+=300; buildLevel();}
+
+  function update(){
+    const p=S.p,r=room(); if(S.inv>0) S.inv--;
+    S.t++;
+    const L=keys['arrowleft']||keys['a'],R=keys['arrowright']||keys['d'],U=keys['arrowup']||keys['w'],D=keys['arrowdown']||keys['s'],J=keys['z']||keys[' '],F=keys['x']||keys['control'];
+    p.vx=((L?-1:0)+(R?1:0))*(p.g?3.2:2.6)*SS; if(p.vx) p.face=Math.sign(p.vx);
+    p.lad=false;
+    for(const l of r.lads){
+      // allow both climbing up and stepping down onto ladder from platform top
+      if(hit({...p,y:p.y+2},{x:l.x-14,y:l.y-Y(12),w:28,h:l.h+Y(12)})){
+        p.lad=true;
+        // gentle snap to ladder center to make descending easier
+        if((U||D) && Math.abs((p.x+p.w/2)-l.x) < X(18)) p.x += (l.x-(p.x+p.w/2))*0.35;
+      }
+    }
+    if(p.lad&&(U||D)) p.vy=((U?-2.8:0)+(D?2.8:0))*SS; else {p.vy+=G*SS; if(J&&p.g){p.vy=-10.2*SS; p.g=false; fxJump();}}
+    p.x+=p.vx; p.y+=p.vy; p.g=false;
+
+    if(S.shotCd>0) S.shotCd--;
+    if(F && S.shotCd===0){
+      const bx = p.face>0 ? p.x+p.w+X(2) : p.x-X(8);
+      const by = p.y+Y(0);
+      S.bullets.push({x:bx,y:by,w:X(8),h:Y(3),vx:p.face*X(8),life:70});
+      S.shotCd=10;
+      fxShoot();
+    }
+
+    if(p.x<-p.w){if(S.roomX>0){S.roomX--; p.x=W-X(4);} else p.x=-p.w;}
+    if(p.x>W){if(S.roomX<2){S.roomX++; p.x=X(4);} else p.x=W;}
+    if(p.y<-Y(20) && Math.abs((p.x+p.w/2)-W/2)<X(70)){if(S.roomY>0){S.roomY--; p.y=H-Y(70);} else p.y=-Y(20);}
+    if(p.y>H+Y(18)){if(S.roomY<2){S.roomY++; p.y=Y(16);} else {p.y=H-Y(80); damage();}}
+
+    if(!(p.lad && (U||D))){
+      for(const pl of room().plats){
+        if(p.vy>=0 && p.x+p.w>pl.x && p.x<pl.x+pl.w && p.y+p.h>=pl.y && p.y+p.h<=pl.y+14){
+          p.y=pl.y-p.h; p.vy=0; p.g=true;
+        }
+      }
+    }
+    for(const t of room().tr) if(hit(p,t)) damage();
+    for(const e of room().en){ if(e.dead) continue; e.x+=e.vx*(1+S.level*0.04)*SS; if(e.x<e.min||e.x>e.max) e.vx*=-1; if(hit(p,e)) damage();}
+
+    
+    for(const b of S.bullets){
+      b.x += b.vx; b.life--;
+      for(const e of room().en){
+        if(e.dead) continue;
+        if(hit(b,e)){ e.dead=true; b.life=0; S.score+=120; }
+      }
+    }
+    S.bullets = S.bullets.filter(b=>b.life>0 && b.x>-20 && b.x<W+20);
+
+const rr=room();
+    if(!rr.key.taken && hit(p,rr.key)){rr.key.taken=true; rr.doorOpen=true; S.score+=150; fxGem();}
+    if(!rr.coin.taken && hit(p,rr.coin)){rr.coin.taken=true; S.score+=50; fxGem();}
+
+    if(S.roomX===2&&S.roomY===0){const door={x:X(920),y:Y(490),w:X(20),h:Y(50)}; if(rr.doorOpen&&hit(p,door)) nextLevel();}
+
+    S.best=Math.max(S.best,S.score); localStorage.setItem('fred_best',String(S.best));
+    hud.innerHTML=`<span>SCORE ${S.score}</span><span>LIVES ${S.lives}</span><span>LEVEL ${S.level}</span><span>ROOM ${S.roomX+1}-${S.roomY+1}</span><span>BEST ${S.best}</span>`;
+  }
+
+
+
+  function drawPixelSprite(px,py,scale,palette,rows,flip=false){
+    for(let yy=0; yy<rows.length; yy++){
+      const row = rows[yy];
+      for(let xx=0; xx<row.length; xx++){
+        const ch = row[xx];
+        if(ch==='.') continue;
+        const col = palette[ch] || '#fff';
+        const dx = flip ? (row.length-1-xx) : xx;
+        x.fillStyle = col;
+        x.fillRect(Math.round(px + dx*scale), Math.round(py + yy*scale), scale, scale);
+      }
+    }
+  }
+
+  function draw(){
+    const t = S.t || 0;
+    x.fillStyle='#000'; x.fillRect(0,0,W,H);
+
+    // subtle background glow + scanlines
+    const bg=x.createLinearGradient(0,0,0,H); bg.addColorStop(0,'#0d0d0d'); bg.addColorStop(1,'#000');
+    x.fillStyle=bg; x.fillRect(0,0,W,H);
+    x.fillStyle='rgba(255,255,255,.035)'; for(let yy=0;yy<H;yy+=6) x.fillRect(0,yy,W,1);
+
+    // pyramid silhouettes with parallax drift
+    const drift=Math.sin(t*0.01)*10;
+    x.fillStyle='#101010'; x.beginPath(); x.moveTo(X(60)+drift,Y(540)); x.lineTo(X(280)+drift,Y(250)); x.lineTo(X(500)+drift,Y(540)); x.closePath(); x.fill();
+    x.beginPath(); x.moveTo(X(500)-drift,Y(540)); x.lineTo(X(760)-drift,Y(220)); x.lineTo(X(920)-drift,Y(540)); x.closePath(); x.fill();
+
+    // decorative stone columns
+    x.fillStyle='#121212'; for(let cx=0;cx<W;cx+=X(120)){ x.fillRect(cx+X(16),Y(130),X(12),Y(410)); x.fillRect(cx+X(90),Y(110),X(10),Y(430)); }
+
+    const r=room();
+    x.fillStyle='#080808'; x.fillRect(X(470),0,X(20),H); // central shaft
+
+    // platforms from provided stone blocks (preserve tile proportions)
+    for(const pl of r.plats){
+      if(tileFrames.ready){
+        const tW = tileFrames.w;
+        const tH = tileFrames.h;
+        const scale = pl.h / tH;                // uniform scale => no proportion distortion
+        const drawTileW = Math.max(1, Math.round(tW * scale));
+
+        x.save();
+        x.beginPath();
+        x.rect(pl.x, pl.y, pl.w, pl.h);         // clip so last tile is cut without stretching
+        x.clip();
+
+        let tx = pl.x;
+        let i = 0;
+        while (tx < pl.x + pl.w + drawTileW) {
+          const frame = tileFrames.processed[i % 2];
+          x.drawImage(frame, tx, pl.y, drawTileW, pl.h);
+          tx += drawTileW;
+          i++;
+        }
+        x.restore();
+      } else {
+        x.fillStyle='#9f8a62';
+        x.fillRect(pl.x,pl.y,pl.w,pl.h);
+      }
+    }
+
+    // ladders (clean, rungs constrained between rails)
+    for(const l of r.lads){
+      const railW = X(4), rungH = Y(3);
+      const leftRailX = l.x - X(10);
+      const rightRailX = l.x + X(6);
+      const rungStartX = leftRailX + railW - X(12);
+      const rungEndX = rightRailX + X(12);
+      const rungW = Math.max(X(24), rungEndX - rungStartX);
+
+      x.fillStyle='#ffd54a';
+      x.fillRect(leftRailX,l.y,railW,l.h);
+      x.fillRect(rightRailX,l.y,railW,l.h);
+
+      for(let yy=l.y+Y(8); yy<l.y+l.h; yy+=Y(12)){
+        x.fillStyle='#ffe98a';
+        x.fillRect(rungStartX,yy,rungW,rungH);
+      }
+
+      x.fillStyle='rgba(255,213,74,.22)';
+      x.fillRect(leftRailX,l.y,railW,Y(2));
+      x.fillRect(rightRailX,l.y,railW,Y(2));
+    }
+
+    // traps
+    x.fillStyle='#ff38d1';
+    for(const tr of r.tr){ x.beginPath(); x.moveTo(tr.x,tr.y+tr.h); x.lineTo(tr.x+tr.w/2,tr.y); x.lineTo(tr.x+tr.w,tr.y+tr.h); x.fill(); }
+    // enemies - use provided enemy sprites with 0.25s frame pause
+    for(const e of r.en){
+      if(e.dead) continue;
+      if(enemyFrames.ready){
+        const eidx = (Math.floor(t/15)%2===0)?0:1; // ~0.25s at 60fps
+        const frame = enemyFrames.processed[eidx];
+        const edw = 96, edh = 96;
+        const ex = e.x-30, ey = e.y-32;
+        x.save();
+        if(e.vx<0){
+          x.translate(ex+edw/2,0);
+          x.scale(-1,1);
+          x.drawImage(frame,-edw/2,ey,edw,edh);
+        } else {
+          x.drawImage(frame,ex,ey,edw,edh);
+        }
+        x.restore();
+      }
+    }
+
+    // bullets
+    x.fillStyle='#ffe347';
+    for(const b of S.bullets){ x.fillRect(b.x,b.y,b.w,b.h); x.fillStyle='#ffef9a'; x.fillRect(b.x+b.w,b.y,2,b.h); x.fillStyle='#ffe347'; }
+
+if(!r.key.taken){
+      if(gemFrames.ready){
+        const gk = gemFrames.processed[0];
+        const gh = Y(22);
+        const gw = Math.max(1, Math.round(gh * (gemFrames.w / gemFrames.h)));
+        const gx = r.key.x - Math.floor((gw - r.key.w)/2);
+        const gy = r.key.y - Math.floor((gh - r.key.h)/2);
+        x.drawImage(gk, gx, gy, gw, gh);
+      } else {
+        x.fillStyle='#ffe347'; x.fillRect(r.key.x,r.key.y,12,12); x.fillStyle='#554400'; x.fillRect(r.key.x+5,r.key.y+3,2,6);
+      }
+    } 
+    if(!r.coin.taken){
+      const bob=Math.sin(t*0.15)*2;
+      if(gemFrames.ready){
+        const gh = Y(22);
+        const gw = Math.max(1, Math.round(gh * (gemFrames.w / gemFrames.h)));
+        const gx = r.coin.x - Math.floor((gw - r.coin.w)/2);
+        const gy = r.coin.y + bob - Math.floor((gh - r.coin.h)/2);
+        const pickGreen = ((Math.floor(r.coin.x/20)+Math.floor(r.coin.y/20)) % 2)===0;
+        const gc = gemFrames.processed[pickGreen ? 1 : 0];
+        x.drawImage(gc, gx, gy, gw, gh);
+      } else {
+        x.fillStyle='#ffd86a'; x.fillRect(r.coin.x,r.coin.y+bob,8,8); x.fillStyle='#fff4bf'; x.fillRect(r.coin.x+3,r.coin.y+3+bob,2,2);
+      }
+    }
+
+    if(S.roomX===2&&S.roomY===0){x.fillStyle=r.doorOpen?'#4dff88':'#00d8ff'; x.fillRect(X(920),Y(490),X(20),Y(50)); x.fillStyle='#001'; x.fillRect(X(925),Y(513),X(4),Y(4)); if(!r.doorOpen){x.fillStyle='#ffe347'; x.fillRect(X(914),Y(485),X(6),Y(6));}}
+
+    // player - bigger Fred with face/hat/arms/legs and visible pistol
+    const p=S.p;
+    if(!(S.inv>0 && Math.floor(S.inv/5)%2===0)){
+      const moving=Math.abs(p.vx)>0.35;
+      const phase=Math.floor(t*0.30)%8;
+      const py=p.y-8+((moving&&phase%2)?1:0);
+
+      x.fillStyle='rgba(0,0,0,.38)'; x.fillRect(p.x-4,p.y+p.h+2,30,4);
+
+            const fredIdle=[
+        '00000000000011111000000000000000',
+        '00000000011111111000000000000000',
+        '00000000011100111101110000000000',
+        '00000001111110001111100000000000',
+        '00000011111111111111110000000000',
+        '00000011100111111111110000000000',
+        '00000011110000111100000000000000',
+        '00001111111111000110000000000000',
+        '00110000111001101111000000000000',
+        '01111100111110001100111111110000',
+        '11111111111111101110011110000000',
+        '11111000111111100110001111100000',
+        '11110000111111110000011011000000',
+        '00000000111111111101101101100000',
+        '00000000000111111000110011000000',
+        '00000000111111111110011000000000',
+        '00000111111111110011110011110000',
+        '00000111110001100001100111111000',
+        '00000111100000000011001111111100',
+        '00000011110000000110011111111000',
+        '00000011111110001100001111110000',
+        '00000011111111111000000111000000',
+      ].map(r=>r.replace(/0/g,'.').replace(/1/g,'y'));
+      const fredJump=[
+        '00000000000011111000000000000000',
+        '00000000011111111000000000000000',
+        '00000000011100111101110000000000',
+        '00000001111110001111100000000000',
+        '00000011111111111111110000000000',
+        '00000011100111111111110000000000',
+        '00000011110000111100000000000000',
+        '00001111111111000110000000000000',
+        '00110000111001101111000000000000',
+        '01111100111110001100111111110000',
+        '11111111111111101110011110000000',
+        '11111000111111100110001111100000',
+        '11110000111111110000011011000000',
+        '00000000111111111101101101100000',
+        '00000000000111111000110011000000',
+        '00000000111111111110011000000000',
+        '00000011111111110011110011110000',
+        '00000111110001100001100111111000',
+        '00000111100000000011001111111100',
+        '00000011110000000110011111111000',
+        '00000001111110001100001111110000',
+        '00000000111111111000000111000000',
+      ].map(r=>r.replace(/0/g,'.').replace(/1/g,'y'));
+      const fredShoot=fredIdle; 
+      const pal={y:'#ffe347',k:'#111',b:'#1a1a1a',g:'#ffe347'};
+      let spr=fredIdle;
+      // Use provided sprites: walk frames + ladder climb frames
+      const climbing = p.lad && Math.abs(p.vy) > 0.2;
+      const dw = 128, dh = 128;
+      const dx = p.x-46, dy = (p.y + p.h) - dh;
+      if(climbing && climbFrames.ready){
+        // 0.25s pause between frame switches (~60 FPS => 15 ticks)
+        const cidx = (Math.floor(t/15)%2===0)?0:1;
+        const frame = climbFrames.tinted[cidx];
+        x.drawImage(frame, dx, dy, dw, dh); // no mirroring on ladder (front pose)
+      } else if(walkFrames.ready){
+        const idx = moving ? ((phase<4)?0:1) : 0;
+        const frame = walkFrames.tinted[idx];
+        x.save();
+        if(p.face>0){
+          x.translate(dx+dw/2,0);
+          x.scale(-1,1);
+          x.drawImage(frame, -dw/2, dy, dw, dh);
+        } else {
+          x.drawImage(frame, dx, dy, dw, dh);
+        }
+        x.restore();
+      } else {
+        // fallback before frames load
+        drawPixelSprite(p.x-38,py-14,5,pal,fredIdle,p.face<0);
+      }
+
+      // pistol + muzzle flash
+      const gunX = p.face>0 ? p.x+40 : p.x-20;
+      const gunY = p.y+16;
+      x.fillStyle='#ffe347'; x.fillRect(gunX,gunY+1,12,2);
+      x.fillStyle='#111'; x.fillRect(gunX+2,gunY+1,3,2);
+      if(S.shotCd>7){
+        x.fillStyle='#fff59a'; x.fillRect(p.face>0?gunX+10:gunX-4,gunY+1,4,2);
+      }
+    }
+
+const grd=x.createRadialGradient(p.x+12,p.y+14,36,p.x+12,p.y+14,220); grd.addColorStop(0,'rgba(0,0,0,0)'); grd.addColorStop(1,'rgba(0,0,0,.45)'); x.fillStyle=grd; x.fillRect(0,0,W,H);
+  }
+
+  function loop(){
+    try{ if(running) update(); draw(); } catch(err){ hud.textContent='Błąd gry: '+err.message; running=false; endTitle.textContent='BŁĄD'; endText.textContent=err.message; endOv.classList.remove('hidden'); console.error(err); }
+    requestAnimationFrame(loop);
+  }
+
+  addEventListener('keydown',e=>{ensureAudio(); const k=e.key.toLowerCase(); keys[k]=true; if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();});
+  addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+
+  document.getElementById('startBtn').onclick=()=>{ensureAudio(); startOv.classList.add('hidden'); endOv.classList.add('hidden'); reset(true); running=true;};
+  document.getElementById('retryBtn').onclick=()=>{ensureAudio(); endOv.classList.add('hidden'); reset(true); running=true;};
+
+  reset(true); draw(); loop();
+})();
+</script>
+</body>
+</html>
