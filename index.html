@@ -86,10 +86,10 @@
   const enemyFrames = { raw: [], processed: [], ready: false };
   const tileFrames = { raw: [], processed: [], ready: false, w:64, h:64 };
   const gemFrames = { raw: [], processed: [], ready: false, w:32, h:32 };
-  const walkUrls = ['walk1.jpg','walk2.jpg'];
-  const climbUrls = ['climb1.jpg','climb2.jpg'];
-  const enemyUrls = ['enemy1.jpg','enemy2.jpg'];
-  const tileUrls = ['tile1.jpg','tile2.jpg'];
+  const walkUrls = ['assets/images/walk1.jpg','assets/images/walk2.jpg'];
+  const climbUrls = ['assets/images/climb1.jpg','assets/images/climb2.jpg'];
+  const enemyUrls = ['assets/images/enemy1.jpg','assets/images/enemy2.jpg'];
+  const tileUrls = ['assets/images/tile1.jpg','assets/images/tile2.jpg'];
 
 
 
@@ -240,7 +240,7 @@
   });
 
 
-  ['gem.jpg','gem-green.jpg'].forEach((u,idx)=>{
+  ['assets/images/gem.jpg','assets/images/gem-green.jpg'].forEach((u,idx)=>{
     const im=new Image();
     im.onload=()=>{
       gemFrames.raw[idx]=im;
